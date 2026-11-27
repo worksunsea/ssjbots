@@ -86,6 +86,7 @@ export function mergeOwnRates(own, sheet) {
     silverCoins: arr(own.silverCoins),
     ginni916: arr(own.ginni916),
     giftingCoins: arr(own.giftingCoins),
+    mcx: own.mcx || null,
     mmtcGold: arr(own.mmtcGold),
     mmtcSilver: arr(own.mmtcSilver),
     usdInr: base.usdInr ?? own.usdInr ?? null,
