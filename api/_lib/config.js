@@ -10,6 +10,9 @@ export const OPENAI_API_KEY = process.env.OPENAI_API_KEY;
 // reference-based edits) instead of OpenAI gpt-image-1.
 export const FAL_KEY = process.env.FAL_KEY || "";
 export const APPS_SCRIPT_URL = process.env.APPS_SCRIPT_URL || "https://script.google.com/macros/s/AKfycbxGazdRhKxkjOLkqxN4kPoInDuBnlWy5Azmzq-FX9mt5OIfZLbhqfFEO0AufrOWE6n49Q/exec";
+// The company's own live rates (MCX + badla x melting %, coin lists), from JewelBOS. Replaces the Google Sheet as the source of every
+// per-gram rate and coin price; the sheet is still read for the USD rate and as a fallback if JewelBOS is unreachable or not set up.
+export const JEWELBOS_RATES_URL = process.env.JEWELBOS_RATES_URL || "https://jewelbos.com/api/website/rates?site=sunseajewellers";
 export const TENANT_ID = process.env.TENANT_ID || "a1b2c3d4-0000-0000-0000-000000000001";
 export const OPENAI_MODEL = process.env.OPENAI_MODEL || "gpt-4o-mini";
 export const OPENAI_MODEL_ESCALATION = process.env.OPENAI_MODEL_ESCALATION || "gpt-4o-mini";

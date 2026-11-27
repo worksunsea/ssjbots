@@ -37,14 +37,26 @@
 // quoted the wholesale rate) — if you're parsing rates in a new module,
 // grep this file's history or SSJ_STABLE_FEATURES.md §21 first.
 
-import { APPS_SCRIPT_URL } from "./config.js";
+import { APPS_SCRIPT_URL, JEWELBOS_RATES_URL } from "./config.js";
 
 let cache = { ts: 0, data: null, parsed: null };
 const TTL_MS = 60_000;
 
-export async function getRates() {
-  const now = Date.now();
-  if (cache.parsed && now - cache.ts < TTL_MS) return cache.parsed;
+// The company's own rates from JewelBOS, or null when it is unreachable or the company has not set its percentages yet.
+async function fetchOwnRates() {
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    const res = await fetch(JEWELBOS_RATES_URL, { signal: controller.signal });
+    clearTimeout(timeout);
+    const js = await res.json();
+    return js && js.ok && js.configured && js.rates ? js.rates : null;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchSheetParsed() {
   try {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 5000);
@@ -52,13 +64,40 @@ export async function getRates() {
     clearTimeout(timeout);
     const data = await res.json();
     const rows = data?.rates || data?.rows || [];
-    if (rows.length) {
-      const parsed = parseRates(rows);
-      cache = { ts: now, data: rows, parsed };
-      return parsed;
-    }
+    return rows.length ? parseRates(rows) : null;
   } catch {
-    /* swallow — bot will continue without rates */
+    return null;
+  }
+}
+
+// Own rates win for every per-gram rate and every coin price. The sheet still supplies the USD rate, and everything when no own
+// rates are available (so a JewelBOS outage never blanks the bot or the website).
+export function mergeOwnRates(own, sheet) {
+  if (!own || !own.spot || own.spot.gold24kt == null) return sheet;
+  const base = sheet || emptyParsed();
+  const spot = { ...base.spot };
+  for (const [k, v] of Object.entries(own.spot)) if (v != null) spot[k] = v;
+  const pick = (a, b) => (Array.isArray(a) && a.length ? a : b);
+  return {
+    ...base,
+    spot,
+    goldCoins: pick(own.goldCoins, base.goldCoins),
+    silverCoins: pick(own.silverCoins, base.silverCoins),
+    ginni916: pick(own.ginni916, base.ginni916),
+    giftingCoins: pick(own.giftingCoins, base.giftingCoins),
+    usdInr: base.usdInr ?? own.usdInr ?? null,
+    fetchedAt: own.fetchedAt || base.fetchedAt,
+  };
+}
+
+export async function getRates() {
+  const now = Date.now();
+  if (cache.parsed && now - cache.ts < TTL_MS) return cache.parsed;
+  const [own, sheet] = await Promise.all([fetchOwnRates(), fetchSheetParsed()]);
+  const parsed = mergeOwnRates(own, sheet);
+  if (parsed) {
+    cache = { ts: now, data: null, parsed };
+    return parsed;
   }
   return cache.parsed || emptyParsed();
 }
