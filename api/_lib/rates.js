@@ -70,21 +70,24 @@ async function fetchSheetParsed() {
   }
 }
 
-// Own rates win for every per-gram rate and every coin price. The sheet still supplies the USD rate, and everything when no own
-// rates are available (so a JewelBOS outage never blanks the bot or the website).
+// Own rates win for every per-gram rate and every coin price, so one number runs through the website, the bot and the app. The sheet
+// still supplies the USD rate, and everything when no own rates are available (a JewelBOS outage never blanks the bot or the website).
+// The coin list is JewelBOS's corporate gifting MMTC list: names, weights and live prices.
 export function mergeOwnRates(own, sheet) {
   if (!own || !own.spot || own.spot.gold24kt == null) return sheet;
   const base = sheet || emptyParsed();
   const spot = { ...base.spot };
   for (const [k, v] of Object.entries(own.spot)) if (v != null) spot[k] = v;
-  const pick = (a, b) => (Array.isArray(a) && a.length ? a : b);
+  const arr = (a) => (Array.isArray(a) ? a : []);
   return {
     ...base,
     spot,
-    goldCoins: pick(own.goldCoins, base.goldCoins),
-    silverCoins: pick(own.silverCoins, base.silverCoins),
-    ginni916: pick(own.ginni916, base.ginni916),
-    giftingCoins: pick(own.giftingCoins, base.giftingCoins),
+    goldCoins: arr(own.goldCoins),
+    silverCoins: arr(own.silverCoins),
+    ginni916: arr(own.ginni916),
+    giftingCoins: arr(own.giftingCoins),
+    mmtcGold: arr(own.mmtcGold),
+    mmtcSilver: arr(own.mmtcSilver),
     usdInr: base.usdInr ?? own.usdInr ?? null,
     fetchedAt: own.fetchedAt || base.fetchedAt,
   };
@@ -109,6 +112,8 @@ function emptyParsed() {
     silverCoins: [],
     ginni916: [],
     giftingCoins: [],
+    mmtcGold: [],
+    mmtcSilver: [],
     usdInr: null,
     fetchedAt: new Date().toISOString(),
   };
@@ -241,7 +246,18 @@ export function ratesForPrompt(parsed) {
   lines.push(`  Silver:   ${fmt(s.silverPerGram)}/g   (approx, per gram)`);
   lines.push("");
 
-  if (parsed.goldCoins.length) {
+  if (parsed.mmtcGold && parsed.mmtcGold.length) {
+    lines.push("MMTC gold coins and bars — prices are PER PIECE (not per gram), GST 3% included. Say 'per coin', never 'per gram'.");
+    for (const c of parsed.mmtcGold) lines.push(`  ${c.name} — ${c.weight_g}g — ${fmt(c.price)}${c.inStock === false ? " (out of stock)" : ""}`);
+    lines.push("");
+  }
+  if (parsed.mmtcSilver && parsed.mmtcSilver.length) {
+    lines.push("MMTC silver coins and bars — prices are PER PIECE (not per gram), GST 3% included. Say 'per coin', never 'per gram'.");
+    for (const c of parsed.mmtcSilver) lines.push(`  ${c.name} — ${c.weight_g}g — ${fmt(c.price)}${c.inStock === false ? " (out of stock)" : ""}`);
+    lines.push("");
+  }
+
+  if (!(parsed.mmtcGold && parsed.mmtcGold.length) && parsed.goldCoins.length) {
     lines.push("Gold coins — prices are PER COIN (not per gram). GST 3% included.");
     lines.push("**Quote the MMTC 9999 column for coin enquiries. Always say 'per coin', never 'per gram'.**");
     lines.push("  Weight │  Sun Sea 995 (per coin)  │  MMTC 9999 (per coin, preferred)");
@@ -259,7 +275,7 @@ export function ratesForPrompt(parsed) {
     lines.push("");
   }
 
-  if (parsed.silverCoins.length) {
+  if (!(parsed.mmtcSilver && parsed.mmtcSilver.length) && parsed.silverCoins.length) {
     lines.push("Silver coins — prices are PER COIN (not per gram). GST 3% included.");
     lines.push("**Quote the MMTC column for silver coin enquiries. Always say 'per coin', never 'per gram'.**");
     lines.push("  Weight │   Sun Sea (per coin)   │   MMTC (per coin, preferred)");

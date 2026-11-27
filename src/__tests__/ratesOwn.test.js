@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { mergeOwnRates, parseRates } from "../../api/_lib/rates.js";
+import { mergeOwnRates, parseRates, ratesForPrompt } from "../../api/_lib/rates.js";
 
 const sheet = parseRates([
   { gold: "24KT 995", estimated: 13000 }, { gold: "22 KT", estimated: 12000 },
@@ -21,9 +21,19 @@ describe("own rates from JewelBOS", () => {
   it("a value the company has not set stays as the sheet had it", () => {
     expect(mergeOwnRates(own, sheet).spot.gold14kt).toBe(sheet.spot.gold14kt);
   });
-  it("an empty coin list from JewelBOS keeps the sheet's list instead of blanking it", () => {
-    const withSheetCoins = { ...sheet, silverCoins: [{ weight_g: 10, sunSea: 1, mmtc: 2 }] };
-    expect(mergeOwnRates(own, withSheetCoins).silverCoins).toEqual(withSheetCoins.silverCoins);
+  it("the coin lists come from JewelBOS only, so no coin price is left priced off the sheet's old gold number", () => {
+    const withSheetCoins = { ...sheet, ginni916: [{ weight_g: 4, price: 49000 }], giftingCoins: [{ name: "x", weight_g: 1, price: 1 }] };
+    const m = mergeOwnRates({ ...own, mmtcGold: [{ name: "Laxmi Gold Coin", weight_g: 5, price: 70000, inStock: true }] }, withSheetCoins);
+    expect(m.ginni916).toEqual([]);
+    expect(m.giftingCoins).toEqual([]);
+    expect(m.mmtcGold[0].name).toBe("Laxmi Gold Coin");
+  });
+  it("the bot sees each MMTC design with its name and live price", () => {
+    const m = mergeOwnRates({ ...own, mmtcGold: [{ name: "Laxmi Gold Coin", weight_g: 5, price: 70000, inStock: true }, { name: "Sold bar", weight_g: 10, price: 1, inStock: false }] }, sheet);
+    const text = ratesForPrompt(m);
+    expect(text).toMatch(/Laxmi Gold Coin — 5g — ₹70,000/);
+    expect(text).toMatch(/Sold bar — 10g — ₹1 \(out of stock\)/);
+    expect(text).not.toMatch(/Sun Sea 995/);
   });
   it("falls back to the sheet when JewelBOS has nothing usable", () => {
     expect(mergeOwnRates(null, sheet)).toBe(sheet);
