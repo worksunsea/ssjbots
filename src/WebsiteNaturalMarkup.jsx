@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import WebsiteStones from "./WebsiteStones.jsx";
+import WebsiteSuppliers from "./WebsiteSuppliers.jsx";
 
 // Superadmin control for the ssj.in natural-diamonds page: how many discount points we
 // add on top of the supplier's discount (sell disc = supplier disc - markup). Saving
@@ -38,6 +39,7 @@ export default function WebsiteNaturalMarkup({ crmSecret }) {
       <button type="button" onClick={() => setShowStones(true)} style={{ fontSize: 12, padding: "4px 10px", borderRadius: 6, border: "1px solid #ddd", background: "#f8f8f8", cursor: "pointer" }}>Website stones: margin + send client selection links</button>
       {msg && <span>{msg}</span>}
       {showStones && <WebsiteStones crmSecret={crmSecret} onClose={() => setShowStones(false)} />}
+      <div style={{ flexBasis: "100%" }}><WebsiteSuppliers crmSecret={crmSecret} /></div>
     </div>
   );
 }

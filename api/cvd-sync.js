@@ -15,7 +15,7 @@ import { TENANT_ID, CRON_SECRET, DIGEST_CRON_SECRET, CRM_SECRET, OWNER_PHONE } f
 import { getRates } from "./_lib/rates.js";
 import { sendWhatsAppWbiz } from "./_lib/wa.js";
 import { listStockFiles, downloadStockFile, driveProvider } from "./_lib/cvdDrive.js";
-import { runCvdSync, summaryLine } from "./_lib/cvdSyncRun.js";
+import { runCvdSync, summaryLine, SUPPLIERS, SUPPLIERS_OFF_SETTING, parseSuppliersOff } from "./_lib/cvdSyncRun.js";
 import { NAT_PREFIX, DEFAULT_MARKUP_DISC, MARKUP_SETTING, priceNaturalStone } from "./_lib/cvdNatural.js";
 
 export const config = { maxDuration: 300 };
@@ -146,6 +146,70 @@ async function settingsAction(req, res, sb) {
   return res.status(200).json(out);
 }
 
+// ── Supplier on/off switch (CRM). Off = not read from Drive, all its stones delisted. ──
+async function loadSuppliersOff(sb) {
+  const { data } = await sb.from("bullion_dropdowns").select("value").eq("tenant_id", TENANT_ID).eq("field", SUPPLIERS_OFF_SETTING).maybeSingle();
+  return parseSuppliersOff(data?.value);
+}
+
+async function saveSuppliersOff(sb, offSet) {
+  const value = JSON.stringify([...offSet].sort());
+  const { data: ex } = await sb.from("bullion_dropdowns").select("id").eq("tenant_id", TENANT_ID).eq("field", SUPPLIERS_OFF_SETTING).maybeSingle();
+  const { error } = ex?.id
+    ? await sb.from("bullion_dropdowns").update({ value, active: true }).eq("id", ex.id)
+    : await sb.from("bullion_dropdowns").insert({ value, active: true, tenant_id: TENANT_ID, field: SUPPLIERS_OFF_SETTING, sort_order: 0 });
+  if (error) throw new Error(error.message);
+}
+
+async function liveCounts(sb) {
+  const out = {};
+  for (const s of SUPPLIERS) {
+    const { count, error } = await sb.from("cvd_stones").select("sku", { count: "exact", head: true })
+      .eq("tenant_id", TENANT_ID).like("sku", `${s.prefix}-%`).neq("status", "delisted");
+    out[s.key] = error ? null : count || 0;
+  }
+  return out;
+}
+
+// GET: suppliers with on/off + live stone count. POST {key, on}: save, then re-sync so the site follows at once.
+async function suppliersAction(req, res, sb) {
+  const off = await loadSuppliersOff(sb);
+  let sync = null;
+  if (req.method === "POST") {
+    const { key, on } = req.body || {};
+    if (!SUPPLIERS.some((s) => s.key === key) || typeof on !== "boolean") return res.status(400).json({ ok: false, error: "body must be { key: <supplier key>, on: true|false }" });
+    if (on) off.delete(key); else off.add(key);
+    await saveSuppliersOff(sb, off);
+    sync = await runSync(sb, "manual", false);
+  }
+  const counts = await liveCounts(sb);
+  return res.status(200).json({
+    ok: true,
+    suppliers: SUPPLIERS.map((s) => ({ key: s.key, label: s.label, prefix: s.prefix, on: !off.has(s.key), live_stones: counts[s.key] })),
+    ...(sync ? { sync_summary: sync.line, sync_status: sync.result.status } : {}),
+  });
+}
+
+async function runSync(sb, trigger, dry) {
+  let usdInr = null;
+  try { usdInr = (await getRates())?.usdInr ?? null; } catch { /* handled in runCvdSync */ }
+  const { data: run } = dry ? { data: null } : await sb.from("cvd_sync_runs").insert({ tenant_id: TENANT_ID, trigger }).select("id").single();
+  let result;
+  try {
+    result = await runCvdSync({ listFiles: listStockFiles, download: downloadStockFile, usdInr, store: makeStore(sb), dry, rapData: await loadRapData(sb), naturalMarkup: await loadMarkup(sb), suppliersOff: await loadSuppliersOff(sb) });
+  } catch (e) {
+    result = { status: "error", error: String(e.message || e), files: [], dry };
+  }
+  if (run) {
+    await sb.from("cvd_sync_runs").update({
+      finished_at: new Date().toISOString(), status: result.status, usd_inr: result.usd_inr ?? null, files: result.files,
+      added: result.added || 0, delisted: result.delisted || 0, price_changed: result.price_changed || 0, error: result.error || null,
+    }).eq("id", run.id);
+  }
+  const line = result.error && !result.files.length ? `CVD stock sync FAILED — ${result.error}` : summaryLine(result);
+  return { result, line };
+}
+
 async function alertOwner(msg) {
   if (!OWNER_PHONE) return;
   try { await sendWhatsAppWbiz({ phone: OWNER_PHONE, msg, whatsappClient: null }); } catch { /* alert is best-effort */ }
@@ -162,28 +226,12 @@ export default async function handler(req, res) {
   if (req.query.action === "settings") {
     try { return await settingsAction(req, res, supa()); } catch (e) { return res.status(500).json({ ok: false, error: String(e.message || e) }); }
   }
+  if (req.query.action === "suppliers") {
+    try { return await suppliersAction(req, res, supa()); } catch (e) { return res.status(500).json({ ok: false, error: String(e.message || e) }); }
+  }
   const dry = req.query.dry === "1" || req.query.dry === "true";
-  const sb = supa();
   const trigger = req.headers.authorization ? "cron" : "manual";
-
-  let usdInr = null;
-  try { usdInr = (await getRates())?.usdInr ?? null; } catch { /* handled below */ }
-
-  const { data: run } = dry ? { data: null } : await sb.from("cvd_sync_runs").insert({ tenant_id: TENANT_ID, trigger }).select("id").single();
-  let result;
-  try {
-    result = await runCvdSync({ listFiles: listStockFiles, download: downloadStockFile, usdInr, store: makeStore(sb), dry, rapData: await loadRapData(sb), naturalMarkup: await loadMarkup(sb) });
-  } catch (e) {
-    result = { status: "error", error: String(e.message || e), files: [], dry };
-  }
-
-  if (run) {
-    await sb.from("cvd_sync_runs").update({
-      finished_at: new Date().toISOString(), status: result.status, usd_inr: result.usd_inr ?? null, files: result.files,
-      added: result.added || 0, delisted: result.delisted || 0, price_changed: result.price_changed || 0, error: result.error || null,
-    }).eq("id", run.id);
-  }
-  const line = result.error && !result.files.length ? `CVD stock sync FAILED — ${result.error}` : summaryLine(result);
+  const { result, line } = await runSync(supa(), trigger, dry);
   if (!dry && (result.status !== "ok" || result.added || result.delisted)) await alertOwner(line);
   return res.status(result.status === "error" ? 500 : 200).json({ ok: result.status !== "error", summary: line, ...result });
 }

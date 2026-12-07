@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import * as XLSX from "xlsx";
-import { runCvdSync, summaryLine } from "../../api/_lib/cvdSyncRun.js";
+import { runCvdSync, summaryLine, parseSuppliersOff } from "../../api/_lib/cvdSyncRun.js";
 
 const HEADER = ["STOCK", "AVAILABILITY", "Shape", "Weight", "Color", "Clarity", "Report #", "Final Price", "CertFile"];
 const stoneRow = (n, avail = "YES") => [`S-${n}`, avail, "Round", "1.00", "D", "VS1", `R${n}`, "100", "u"];
@@ -85,5 +85,53 @@ describe("summaryLine", () => {
     const line = summaryLine({ status: "partial", added: 3, delisted: 1, price_changed: 2, files: [{ kind: "white", error: "boom" }] });
     expect(line).toContain("PARTIAL");
     expect(line).toContain("white: boom");
+  });
+});
+
+describe("supplier on/off switch", () => {
+  const vibFiles = [
+    ...files,
+    { id: "v", name: "VIBGYOR DIAMOND D TO H COLOR 07-12-2026.xlsx", modifiedTime: "2026-12-07T13:29:00Z" },
+  ];
+  function prefixStore(rows) {
+    const log = { upserts: [], delisted: [] };
+    return {
+      log,
+      loadExisting: async (kind, prefix = "CVD") => rows.filter((r) => r.sku.startsWith(`${prefix}-`) && (!kind || r.source_file_kind === kind)),
+      loadReportNos: async (prefix = "CVD") => new Set(rows.filter((r) => r.sku.startsWith(`${prefix}-`)).map((r) => r.sku.slice(prefix.length + 1))),
+      upsert: async (r) => { log.upserts.push(...r); },
+      delist: async (skus) => { log.delisted.push(...skus); },
+    };
+  }
+
+  it("parseSuppliersOff keeps only known keys and survives bad JSON", () => {
+    expect([...parseSuppliersOff('["main","nope"]')]).toEqual(["main"]);
+    expect(parseSuppliersOff("not json").size).toBe(0);
+    expect(parseSuppliersOff(null).size).toBe(0);
+  });
+
+  it("a switched-off supplier is not read and every live stone of it is delisted", async () => {
+    const rows = [...stored(5, "white"), { sku: "CVD-X", status: "delisted", price_inr: 0, source_file_kind: "white" }];
+    const store = prefixStore(rows);
+    const downloaded = [];
+    const r = await runCvdSync({ listFiles: async () => vibFiles, download: async (f) => { downloaded.push(f.id); return xlsxBuffer(5); }, usdInr: 88, store, suppliersOff: new Set(["main"]) });
+    expect(downloaded).not.toContain("w");
+    expect(downloaded).not.toContain("f");
+    expect(downloaded).toContain("v");
+    expect(store.log.delisted.sort()).toEqual(["CVD-R1", "CVD-R2", "CVD-R3", "CVD-R4", "CVD-R5"]);
+    expect(r.files.find((f) => f.kind === "main")).toMatchObject({ switched_off: true, delisted: 5 });
+  });
+
+  it("with main off, Vibgyor stones sharing a main certificate are listed under VIB-", async () => {
+    const store = prefixStore(stored(5, "white"));
+    await runCvdSync({ listFiles: async () => vibFiles, download: async () => xlsxBuffer(5), usdInr: 88, store, suppliersOff: new Set(["main"]) });
+    const vib = store.log.upserts.filter((s) => s.sku.startsWith("VIB-"));
+    expect(vib.length).toBe(5);
+  });
+
+  it("with all suppliers on, main certificates still win over Vibgyor", async () => {
+    const store = prefixStore([]);
+    await runCvdSync({ listFiles: async () => vibFiles, download: async () => xlsxBuffer(5), usdInr: 88, store });
+    expect(store.log.upserts.filter((s) => s.sku.startsWith("VIB-"))).toHaveLength(0);
   });
 });

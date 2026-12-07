@@ -14,6 +14,33 @@ import { pickLatestFiles, pickLatestVibFiles, workbookToTable, buildStones, plan
 
 const KINDS = ["white", "fancy"];
 
+// Every stone supplier the sync knows. Staff switch each one on/off in the CRM
+// (bullion_dropdowns field SUPPLIERS_OFF_SETTING = JSON array of keys). A supplier
+// that is off is not read from Drive and all its live stones are delisted; turning
+// it back on re-lists them from its newest files on the next run.
+// A new supplier = add it here (key, SKU prefix, label) + its file parsing below.
+export const SUPPLIERS = [
+  { key: "main", prefix: MAIN_PREFIX, label: "Main CVD supplier (CERTI STOCK FILE)" },
+  { key: "vibgyor", prefix: VIB_PREFIX, label: "Vibgyor (lab-grown)" },
+  { key: "narola", prefix: NAT_PREFIX, label: "Narola (natural)" },
+];
+export const SUPPLIERS_OFF_SETTING = "cvd_suppliers_off";
+
+// Setting value -> Set of known supplier keys that are switched off. Bad JSON = all on.
+export function parseSuppliersOff(value) {
+  let arr = [];
+  try { arr = JSON.parse(value || "[]"); } catch { arr = []; }
+  const known = new Set(SUPPLIERS.map((s) => s.key));
+  return new Set((Array.isArray(arr) ? arr : []).filter((k) => known.has(k)));
+}
+
+async function delistSupplier(supplier, deps, dry) {
+  const existing = await deps.store.loadExisting(null, supplier.prefix);
+  const live = existing.filter((s) => s.status !== "delisted").map((s) => s.sku);
+  if (!dry && live.length) await deps.store.delist(live);
+  return { kind: supplier.key, status: "ok", switched_off: true, delisted: live.length };
+}
+
 async function syncKind(kind, file, deps, dry) {
   const note = { kind, name: file.name, drive_id: file.id, modified: file.modifiedTime };
   let table;
@@ -98,23 +125,33 @@ async function syncNatural(file, deps, dry) {
   return { ...note, status: delistOk ? "ok" : "partial", sampleAdded: plan.added.slice(0, 3).map((s) => s.sku), sampleGone: plan.gone.slice(0, 3).map((s) => s.sku) };
 }
 
-export async function runCvdSync({ listFiles, download, usdInr, store, dry = false, rapData = null, naturalMarkup = null }) {
+export async function runCvdSync({ listFiles, download, usdInr, store, dry = false, rapData = null, naturalMarkup = null, suppliersOff = new Set() }) {
   if (!usdInr || usdInr < 50 || usdInr > 200) return { status: "error", error: `USD/INR rate unavailable or out of range (${usdInr})`, files: [] };
   const listing = await listFiles();
   const latest = pickLatestFiles(listing);
   const files = [];
   const reportNos = new Set();
-  for (const kind of KINDS) {
-    if (!latest[kind]) { files.push({ kind, status: "error", error: "no stock file found in folder" }); continue; }
-    files.push(await syncKind(kind, latest[kind], { download, usdInr, store, reportNos }, dry));
+  const off = (key) => suppliersOff.has(key);
+  const supplier = (key) => SUPPLIERS.find((s) => s.key === key);
+
+  if (off("main")) files.push(await delistSupplier(supplier("main"), { store }, dry));
+  else {
+    for (const kind of KINDS) {
+      if (!latest[kind]) { files.push({ kind, status: "error", error: "no stock file found in folder" }); continue; }
+      files.push(await syncKind(kind, latest[kind], { download, usdInr, store, reportNos }, dry));
+    }
   }
   const vibFiles = pickLatestVibFiles(listing);
-  if (Object.keys(vibFiles).length) {
-    try { files.push(await syncVib(vibFiles, { download, usdInr, store, reportNos }, dry)); }
+  if (off("vibgyor")) files.push(await delistSupplier(supplier("vibgyor"), { store }, dry));
+  else if (Object.keys(vibFiles).length) {
+    // With the main supplier off, its certificates no longer take precedence over Vibgyor's.
+    const vibStore = off("main") ? { ...store, loadReportNos: undefined } : store;
+    try { files.push(await syncVib(vibFiles, { download, usdInr, store: vibStore, reportNos }, dry)); }
     catch (e) { files.push({ kind: "vib", status: "error", error: `vibgyor sync failed: ${e.message}` }); }
   }
   const narola = pickLatestNarolaFile(listing);
-  if (narola) {
+  if (off("narola")) files.push(await delistSupplier(supplier("narola"), { store }, dry));
+  else if (narola) {
     try { files.push(await syncNatural(narola, { download, usdInr, store, rapData, naturalMarkup }, dry)); }
     catch (e) { files.push({ kind: "natural", status: "error", error: `natural sync failed: ${e.message}` }); }
   }
